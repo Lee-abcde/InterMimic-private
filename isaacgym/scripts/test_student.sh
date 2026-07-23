@@ -11,5 +11,5 @@ python -m intermimic.run_distill \
     --cfg_env isaacgym/src/intermimic/data/cfg/omomo_all_test.yaml \
     --cfg_train isaacgym/src/intermimic/data/cfg/train/rlg/omomo_all.yaml \
     --test \
-    --checkpoint checkpoints/smplx_student/nn/mimic.pth \
+    --checkpoint checkpoints/smplx_student/student.pth \
     --num_envs 16
