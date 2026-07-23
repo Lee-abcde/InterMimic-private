@@ -16,7 +16,8 @@ from isaaclab.sim.spawners import UsdFileCfg
 from isaaclab.sim.converters import MeshConverter, MeshConverterCfg
 from isaaclab.sim.schemas import schemas_cfg
 from isaaclab.utils.math import quat_from_euler_xyz
-from isaaclab.sim.utils.prims import bind_visual_material, bind_physics_material, is_prim_path_valid
+from isaaclab.sim.utils.prims import bind_visual_material, bind_physics_material
+from isaaclab.sim.utils.legacy import is_prim_path_valid
 from isaaclab.markers import VisualizationMarkers, VisualizationMarkersCfg
 from isaaclab.markers.config import BLUE_ARROW_X_MARKER_CFG, RED_ARROW_X_MARKER_CFG
 
