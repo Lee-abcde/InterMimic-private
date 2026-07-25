@@ -64,6 +64,7 @@ class InterMimicEnvCfg(DirectRLEnvCfg):
 
     # Motion data parameters
     motion_file: str = "InterAct/OMOMO"  # Path to motion data
+    object_mesh_root: str | None = None  # Optional directory containing object_name/object_name.obj
     data_fps: int = 30  # Motion data frame rate
     data_sub: list = ["sub2"]  # Data subset to use
     rollout_length: int = 300  # Maximum rollout length

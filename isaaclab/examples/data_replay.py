@@ -26,7 +26,25 @@ def main():
         "--motion-dir",
         type=str,
         default="InterAct/OMOMO_new",
-        help="Motion directory relative to INTERMIMIC_PATH",
+        help="Motion directory, absolute or relative to INTERMIMIC_PATH",
+    )
+    parser.add_argument(
+        "--data-sub",
+        nargs="+",
+        default=None,
+        help="Subject tokens to load, for example: --data-sub sub11",
+    )
+    parser.add_argument(
+        "--object-mesh-root",
+        type=str,
+        default=None,
+        help="Optional directory containing object_name/object_name.obj.",
+    )
+    parser.add_argument(
+        "--humanoid-xml",
+        type=str,
+        default=None,
+        help="Optional MJCF XML file to use for the humanoid.",
     )
     parser.add_argument("--no-playback", action="store_true", help="Disable dataset playback")
     parser.add_argument(
@@ -72,8 +90,29 @@ def main():
     cfg.num_envs = args.num_envs
     cfg.scene.num_envs = args.num_envs
     cfg.motion_file = args.motion_dir
+    if args.data_sub:
+        cfg.data_sub = args.data_sub
+    if args.object_mesh_root:
+        object_mesh_root = Path(args.object_mesh_root).expanduser().resolve()
+        if not object_mesh_root.is_dir():
+            raise FileNotFoundError(
+                f"Object mesh root not found: {object_mesh_root}"
+            )
+        cfg.object_mesh_root = str(object_mesh_root)
     cfg.play_dataset = not args.no_playback
-    cfg.replay_root_height_offset = 0.08
+    if args.humanoid_xml:
+        humanoid_xml = Path(args.humanoid_xml).expanduser().resolve()
+        if not humanoid_xml.is_file():
+            raise FileNotFoundError(f"Humanoid XML not found: {humanoid_xml}")
+        cfg.robot_cfg.spawn.asset_path = str(humanoid_xml)
+        cfg.robot_cfg.meta_info.asset_path = str(humanoid_xml)
+        print(f"   ✓ Humanoid XML: {humanoid_xml}")
+    cfg.replay_root_height_offset = 0.0
+    cfg.replay_object_height_offset = 0.0
+    print(f"   ✓ Subjects: {cfg.data_sub}")
+    print("   ✓ Replay DOFs: original Exp-map components")
+    if cfg.object_mesh_root:
+        print(f"   ✓ Object meshes: {cfg.object_mesh_root}")
     print(f"   ✓ Config created ({cfg.num_envs} envs, playback={'on' if cfg.play_dataset else 'off'})")
 
     print("\n4. Creating environment (this may take a few moments)...")
@@ -111,8 +150,8 @@ def main():
                     video_writer.append_data(frame_rgb)
             time.sleep(0.01)
             if max_dataset_frames is not None and frame_idx >= max_dataset_frames:
-                print(f"\n   ✓ Completed dataset playback ({max_dataset_frames} frames).")
-                break
+                print(f"\n   ✓ Restarting dataset playback ({max_dataset_frames} frames).")
+                frame_idx = 0
     except KeyboardInterrupt:
         print("\n   Exiting...")
     finally:

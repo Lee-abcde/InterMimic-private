@@ -167,16 +167,20 @@ class InterMimicEnv(DirectRLEnv):
         self._contact_sensor = ContactSensor(contact_sensor_cfg)
         self.scene.sensors["contact_sensor"] = self._contact_sensor
 
-        # Contact sensor for spawned objects
-        object_contact_cfg = ContactSensorCfg(
-            prim_path="/World/envs/env_.*/object",
-            update_period=0.0,
-            history_length=0,
-            track_air_time=False,
-            debug_vis=False,
-        )
-        self._object_contact_sensor = ContactSensor(object_contact_cfg)
-        self.scene.sensors["object_contact_sensor"] = self._object_contact_sensor
+        # Dataset replay writes reference poses directly and does not consume
+        # object contact forces. Some converted mesh USDs place the rigid body
+        # below the object root, so a root-level ContactSensor cannot discover
+        # their contact reporter API. Keep the sensor for training only.
+        if not self.cfg.play_dataset:
+            object_contact_cfg = ContactSensorCfg(
+                prim_path="/World/envs/env_.*/object",
+                update_period=0.0,
+                history_length=0,
+                track_air_time=False,
+                debug_vis=False,
+            )
+            self._object_contact_sensor = ContactSensor(object_contact_cfg)
+            self.scene.sensors["object_contact_sensor"] = self._object_contact_sensor
 
         # Step 9: Setup reference motion visualization markers
         self._setup_reference_markers()
@@ -192,7 +196,7 @@ class InterMimicEnv(DirectRLEnv):
     def _spawn_objects_for_environments(self):
         """Spawn interaction objects so each environment has exactly one object."""
         asset_root = resolve_data_path("assets", "objects")
-        mesh_root = resolve_data_path("assets", "objects", "objects", must_exist=False)
+        mesh_root = self._resolve_object_mesh_root()
 
         color_palette = [
             (0.85, 0.33, 0.1),
@@ -402,8 +406,8 @@ class InterMimicEnv(DirectRLEnv):
         if os.path.exists(motion_dir):
             all_files = sorted(os.listdir(motion_dir))
             for filename in all_files:
-                # Filter by data subset (e.g., 'sub2')
-                if any(sub in filename for sub in self.cfg.data_sub):
+                # Match the complete subject token so sub1 does not also select sub11.
+                if filename.endswith(".pt") and filename.split("_", 1)[0] in self.cfg.data_sub:
                     motion_files.append(os.path.join(motion_dir, filename))
 
         print(f"[InterMimic] Found {len(motion_files)} motion files")
@@ -412,11 +416,11 @@ class InterMimicEnv(DirectRLEnv):
         self.object_names = []
         self.motion_object_names = []
         for filepath in motion_files:
-            # Format: seq###_objectname_*.pt
+            # Corrected OMOMO format: subject_object_sequence[_part].pt
             filename = os.path.basename(filepath)
             parts = filename.split('_')
             if len(parts) >= 2:
-                obj_name = parts[-2]
+                obj_name = parts[1]
                 self.motion_object_names.append(obj_name)
                 if obj_name not in self.object_names:
                     self.object_names.append(obj_name)
@@ -442,7 +446,7 @@ class InterMimicEnv(DirectRLEnv):
         from isaaclab.utils.math import convert_quat
 
         self.object_points = []
-        mesh_root = resolve_data_path("assets", "objects", "objects", must_exist=False)
+        mesh_root = self._resolve_object_mesh_root()
 
         for obj_name in self.object_names:
             obj_file = mesh_root / obj_name / f"{obj_name}.obj"
@@ -478,6 +482,25 @@ class InterMimicEnv(DirectRLEnv):
         else:
             # Will be moved to device after parent __init__
             self.object_points = torch.zeros((0, 1024, 3), dtype=torch.float32)
+
+    def _resolve_object_mesh_root(self) -> Path:
+        """Resolve the directory containing object_name/object_name.obj."""
+        configured_root = getattr(self.cfg, "object_mesh_root", None)
+        if configured_root:
+            mesh_root = Path(configured_root).expanduser()
+            if not mesh_root.is_absolute():
+                mesh_root = Path(
+                    os.environ.get("INTERMIMIC_PATH", os.getcwd())
+                ) / mesh_root
+            mesh_root = mesh_root.resolve()
+            if not mesh_root.is_dir():
+                raise FileNotFoundError(
+                    f"Configured object mesh root does not exist: {mesh_root}"
+                )
+            return mesh_root
+        return resolve_data_path(
+            "assets", "objects", "objects", must_exist=False
+        )
 
     def _build_dof_reorder_indices(self):
         """Build a mapping from Isaac Gym joint order (dataset) to Isaac Lab articulation order."""
