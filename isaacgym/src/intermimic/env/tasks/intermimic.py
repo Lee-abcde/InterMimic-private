@@ -13,6 +13,20 @@ from .humanoid import *
 import trimesh
 
 from ...utils.path_utils import resolve_data_path
+from .evaluation_metrics import finalize_trials, reset_trial_stats
+
+
+def _object_name_from_motion_path(motion_path):
+    """Parse <subject>_<object>_<sequence>[_<segment>].pt filenames."""
+    stem = os.path.splitext(os.path.basename(motion_path))[0]
+    parts = stem.split('_')
+    sequence_idx = next(
+        (idx for idx, part in enumerate(parts[1:], start=1) if part.isdigit()),
+        None,
+    )
+    if sequence_idx is None or sequence_idx == 1:
+        raise ValueError(f"Invalid motion filename: {motion_path}")
+    return '_'.join(parts[1:sequence_idx])
 
 
 
@@ -46,7 +60,7 @@ class InterMimic(Humanoid_SMPLX):
             print(f"Warning: Evaluation is disabled because stateInit is '{state_init}' (must be 'Start')")
         motion_file = os.listdir(self.motion_file)
         self.motion_file = sorted([os.path.join(self.motion_file, data_path) for data_path in motion_file if data_path.split('_')[0] in cfg['env']['dataSub']])
-        self.object_name = [motion_example.split('_')[-2] for motion_example in self.motion_file]
+        self.object_name = [_object_name_from_motion_path(motion_example) for motion_example in self.motion_file]
         object_name_set = sorted(list(set(self.object_name)))
         # Construct device string before super().__init__() since self.device is set there
         if device_type == "cuda" or device_type == "GPU":
@@ -226,10 +240,13 @@ class InterMimic(Humanoid_SMPLX):
         # Evaluation metrics tracking per sequence (only if evaluation is enabled)
         if self.enable_evaluation:
             self._max_execution_steps = torch.zeros([self.num_motions], device=self.hoi_refs.device, dtype=torch.long)
-            self._human_pose_error_per_seq_step = torch.ones([self.num_motions, max_length], device=self.hoi_refs.device, dtype=torch.float) * 1e6
-            self._object_pose_error_per_seq_step = torch.ones([self.num_motions, max_length], device=self.hoi_refs.device, dtype=torch.float) * 1e6
             self._best_human_pose_error_per_seq = torch.ones([self.num_motions], device=self.hoi_refs.device, dtype=torch.float) * 1e6
             self._best_object_pose_error_per_seq = torch.ones([self.num_motions], device=self.hoi_refs.device, dtype=torch.float) * 1e6
+            # Accumulate errors per environment so simultaneous trials of the
+            # same motion cannot overwrite each other's frame statistics.
+            self._human_pose_error_sum_per_env = torch.zeros([self.num_envs], device=self.hoi_refs.device, dtype=torch.float)
+            self._object_pose_error_sum_per_env = torch.zeros([self.num_envs], device=self.hoi_refs.device, dtype=torch.float)
+            self._pose_error_steps_per_env = torch.zeros([self.num_envs], device=self.hoi_refs.device, dtype=torch.long)
             # Track visit counts for balanced sampling
             self._sequence_visit_count = torch.zeros([self.num_motions], device=self.hoi_refs.device, dtype=torch.long)
 
@@ -409,6 +426,9 @@ class InterMimic(Humanoid_SMPLX):
         return
 
     def _reset_actors(self, env_ids):
+        if self.enable_evaluation:
+            self._reset_evaluation_trial_stats(env_ids)
+
         if (self._state_init == InterMimic.StateInit.Default):
             self._reset_default(env_ids)
         elif (self._state_init == InterMimic.StateInit.Start
@@ -775,6 +795,29 @@ class InterMimic(Humanoid_SMPLX):
                          body_pos.reshape(body_pos.shape[0],-1), body_rot.reshape(body_rot.shape[0],-1), body_vel.reshape(body_vel.shape[0],-1), body_rot_vel.reshape(body_rot_vel.shape[0],-1),
                          target_states, ig, contact, target_contact), dim=-1)
         return obs
+
+    def _reset_evaluation_trial_stats(self, env_ids):
+        """Clear per-environment error accumulators before a new trial."""
+        reset_trial_stats(
+            env_ids,
+            self._human_pose_error_sum_per_env,
+            self._object_pose_error_sum_per_env,
+            self._pose_error_steps_per_env,
+        )
+
+    def _finalize_evaluation_trials(self, reset_ids):
+        """Submit completed trials to the per-sequence best metric buffers."""
+        return finalize_trials(
+            reset_ids,
+            self.data_id,
+            self.progress_buf,
+            self._human_pose_error_sum_per_env,
+            self._object_pose_error_sum_per_env,
+            self._pose_error_steps_per_env,
+            self._max_execution_steps,
+            self._best_human_pose_error_per_seq,
+            self._best_object_pose_error_per_seq,
+        )
     
     def _compute_reset(self):
         self.reset_buf[:], self._terminate_buf[:] = self.compute_hoi_reset(self.reset_buf, self.progress_buf, self.obs_buf,
@@ -785,26 +828,8 @@ class InterMimic(Humanoid_SMPLX):
 
         # Evaluation metrics update (assumes stateInit is "Start", so start_times is 0)
         if self.enable_evaluation:
-            reset_id = torch.where(self.reset_buf)[0]
-            flag = False
-            for id in reset_id:
-                seq_id = self.data_id[id]
-                curr_steps = self.progress_buf[id]
-
-                # Since stateInit is "Start", we average from 1 to curr_steps (skip index 0 which is never computed)
-                if self._max_execution_steps[seq_id] < curr_steps:
-                    self._max_execution_steps[seq_id] = curr_steps
-                    # Average from index 1 onwards (index 0 is the initial state, no reward computed)
-                    self._best_human_pose_error_per_seq[seq_id] = self._human_pose_error_per_seq_step[seq_id, 1:curr_steps].mean()
-                    self._best_object_pose_error_per_seq[seq_id] = self._object_pose_error_per_seq_step[seq_id, 1:curr_steps].mean()
-                    flag = True
-                elif self._max_execution_steps[seq_id] == curr_steps:
-                    curr_human_error = self._human_pose_error_per_seq_step[seq_id, 1:curr_steps].mean()
-                    curr_object_error = self._object_pose_error_per_seq_step[seq_id, 1:curr_steps].mean()
-                    if self._best_human_pose_error_per_seq[seq_id] + self._best_object_pose_error_per_seq[seq_id] > curr_human_error + curr_object_error:
-                        self._best_human_pose_error_per_seq[seq_id] = curr_human_error
-                        self._best_object_pose_error_per_seq[seq_id] = curr_object_error
-                        flag = True
+            reset_ids = torch.where(self.reset_buf)[0]
+            flag = self._finalize_evaluation_trials(reset_ids)
 
             if (self._max_execution_steps >= 1).all() and flag:
                 avg_execution_steps = self._max_execution_steps[self._max_execution_steps > 0].float().mean()
@@ -914,9 +939,9 @@ class InterMimic(Humanoid_SMPLX):
             # Compute object pose error (mean distance between object point clouds)
             object_error = (obj_points - ref_obj_points).norm(dim=-1).mean(dim=-1)
 
-            # Store metrics indexed by data_id and progress_buf
-            self._human_pose_error_per_seq_step[self.data_id, self.progress_buf] = human_error
-            self._object_pose_error_per_seq_step[self.data_id, self.progress_buf] = object_error
+            self._human_pose_error_sum_per_env += human_error
+            self._object_pose_error_sum_per_env += object_error
+            self._pose_error_steps_per_env += 1
 
         return
     
