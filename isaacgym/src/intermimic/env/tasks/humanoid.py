@@ -57,6 +57,14 @@ class Humanoid_SMPLX(BaseTask):
         self._local_root_obs = self.cfg["env"]["localRootObs"]
         self._root_height_obs = self.cfg["env"].get("rootHeightObs", True)
         self._enable_early_termination = self.cfg["env"]["enableEarlyTermination"]
+        self._camera_follows_env = "cameraEnv" in self.cfg["env"]
+        self._camera_env_id = int(self.cfg["env"].get("cameraEnv", 0))
+        configured_num_envs = int(self.cfg["env"]["numEnvs"])
+        if not 0 <= self._camera_env_id < configured_num_envs:
+            raise ValueError(
+                f"cameraEnv must be in [0, {configured_num_envs - 1}], "
+                f"got {self._camera_env_id}"
+            )
         
         key_bodies = self.cfg["env"]["keyBodies"]
         self.key_bodies = key_bodies
@@ -128,6 +136,9 @@ class Humanoid_SMPLX(BaseTask):
         self._key_body_ids = self._build_key_body_ids_tensor(key_bodies)
         self._contact_body_ids = self._build_contact_body_ids_tensor(contact_bodies)
         if self.viewer != None:
+            self.gym.subscribe_viewer_keyboard_event(
+                self.viewer, gymapi.KEY_F9, "select_camera_env"
+            )
             self._init_camera()
             
         return
@@ -455,7 +466,9 @@ class Humanoid_SMPLX(BaseTask):
 
     def _init_camera(self):
         self.gym.refresh_actor_root_state_tensor(self.sim)
-        self._cam_prev_char_pos = self._humanoid_root_states[0, 0:3].cpu().numpy()
+        self._cam_prev_char_pos = self._humanoid_root_states[
+            self._camera_env_id, 0:3
+        ].cpu().numpy()
         
         cam_pos = gymapi.Vec3(self._cam_prev_char_pos[0], 
                               self._cam_prev_char_pos[1] - 3.0, 
@@ -463,11 +476,70 @@ class Humanoid_SMPLX(BaseTask):
         cam_target = gymapi.Vec3(self._cam_prev_char_pos[0],
                                  self._cam_prev_char_pos[1],
                                  1.0)
-        self.gym.viewer_camera_look_at(self.viewer, None, cam_pos, cam_target)
+        camera_env = (
+            self.envs[self._camera_env_id]
+            if self._camera_follows_env
+            else None
+        )
+        self.gym.viewer_camera_look_at(
+            self.viewer, camera_env, cam_pos, cam_target
+        )
         return
 
     def _update_camera(self):
+        if not self._camera_follows_env:
+            return
+
+        char_pos = self._humanoid_root_states[
+            self._camera_env_id, 0:3
+        ].cpu().numpy()
+        cam_pos = gymapi.Vec3(char_pos[0], char_pos[1] - 3.0, 1.0)
+        cam_target = gymapi.Vec3(char_pos[0], char_pos[1], 1.0)
+        self.gym.viewer_camera_look_at(
+            self.viewer,
+            self.envs[self._camera_env_id],
+            cam_pos,
+            cam_target,
+        )
         return
+
+    def _handle_viewer_action_event(self, evt):
+        if evt.action != "select_camera_env" or evt.value <= 0:
+            return
+
+        try:
+            selected_env = input(
+                f"[Viewer] Enter environment ID [0-{self.num_envs - 1}]: "
+            ).strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\n[Viewer] Camera switch cancelled")
+            return
+
+        try:
+            selected_env = int(selected_env)
+        except ValueError:
+            print(f"[Viewer] Invalid environment ID: {selected_env!r}")
+            return
+
+        if not 0 <= selected_env < self.num_envs:
+            print(
+                f"[Viewer] Environment ID must be in "
+                f"[0, {self.num_envs - 1}], got {selected_env}"
+            )
+            return
+
+        self._camera_env_id = selected_env
+        self._camera_follows_env = True
+
+        motion_id = None
+        if hasattr(self, "data_id"):
+            motion_id = int(self.data_id[self._camera_env_id].item())
+
+        message = f"[Viewer] Camera focus: env {self._camera_env_id}"
+        if motion_id is not None:
+            message += f", motion {motion_id}"
+        print(message)
+        self._update_camera()
     
     def _update_debug_viz(self):
         self.gym.clear_lines(self.viewer)

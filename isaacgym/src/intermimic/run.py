@@ -253,6 +253,12 @@ def main():
     if args.play_dataset:
         cfg['env']['playdataset'] = True
 
+    if args.fixed_motion_per_env:
+        cfg['env']['fixedMotionPerEnv'] = True
+
+    if args.camera_env >= 0:
+        cfg['env']['cameraEnv'] = args.camera_env
+
     if args.projtype:
         cfg['env']['projtype'] = args.projtype
 

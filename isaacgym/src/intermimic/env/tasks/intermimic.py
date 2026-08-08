@@ -50,6 +50,7 @@ class InterMimic(Humanoid_SMPLX):
         self._reset_ref_env_ids = []
         self.motion_file = cfg['env']['motion_file']
         self.play_dataset = cfg['env']['playdataset']
+        self.fixed_motion_per_env = cfg['env'].get('fixedMotionPerEnv', False)
         self.reward_weights = cfg["env"]["rewardWeights"]
         self.save_images = cfg['env']['saveImages']
         self.init_vel = cfg['env']['initVel']
@@ -79,18 +80,32 @@ class InterMimic(Humanoid_SMPLX):
         self.ref_hoi_obs_size = 7 + 51 * 6 + 52 * 13 + 13 + 52 * 3 + 52 + 1
         self.num_motions = len(self.motion_file)
         self.dataset_index = to_torch([int(data_path.split('/')[-1].split('_')[0][3:]) for data_path in self.motion_file], dtype=torch.long).to(self._init_device)
-        self.playback_motion_ids = None
-        if self.play_dataset:
+        self.env_motion_ids = None
+        if self.play_dataset or self.fixed_motion_per_env:
             if self.num_motions == 0:
-                raise RuntimeError(f"No motions found for dataset playback in {cfg['env']['motion_file']}")
-            # Dataset replay is deterministic: env i always shows sorted motion i.
-            # If more environments than motions are requested, assignments repeat.
-            self.playback_motion_ids = [
+                raise RuntimeError(
+                    f"No motions found for fixed assignment in {cfg['env']['motion_file']}"
+                )
+            # Fixed assignment is deterministic: env i always uses sorted
+            # motion i. If more environments than motions are requested,
+            # assignments repeat from motion zero.
+            self.env_motion_ids = [
                 env_id % self.num_motions for env_id in range(cfg['env']['numEnvs'])
             ]
-            print("Dataset playback assignments:")
-            for env_id, motion_id in enumerate(self.playback_motion_ids):
-                print(f"  env {env_id:3d} -> motion {motion_id:3d}: {os.path.basename(self.motion_file[motion_id])}")
+            assignment_mode = (
+                "Dataset playback" if self.play_dataset else "Policy inference"
+            )
+            print(f"{assignment_mode} fixed motion assignments:")
+            for env_id, motion_id in enumerate(self.env_motion_ids):
+                print(
+                    f"  env {env_id:3d} -> motion {motion_id:3d}: "
+                    f"{os.path.basename(self.motion_file[motion_id])}"
+                )
+
+        self.playback_motion_ids = None
+        if self.play_dataset:
+            # If more environments than motions are requested, assignments repeat.
+            self.playback_motion_ids = self.env_motion_ids
 
         super().__init__(cfg=cfg,
                          sim_params=sim_params,
@@ -424,8 +439,8 @@ class InterMimic(Humanoid_SMPLX):
 
         default_pose = gymapi.Transform()
         
-        if self.play_dataset and self.playback_motion_ids is not None:
-            motion_id = self.playback_motion_ids[env_id]
+        if self.env_motion_ids is not None:
+            motion_id = self.env_motion_ids[env_id]
             target_object_id = int(self.object_id[motion_id].item())
         else:
             target_object_id = env_id % len(self.object_name)
@@ -522,8 +537,17 @@ class InterMimic(Humanoid_SMPLX):
     def _reset_ref_state_init(self, env_ids):
         num_envs = env_ids.shape[0]
 
+        if self.fixed_motion_per_env:
+            i = to_torch(
+                [self.env_motion_ids[int(env_idx)] for env_idx in env_ids],
+                device=self.device,
+                dtype=torch.long,
+            )
+            if self.enable_evaluation:
+                for motion_id in i:
+                    self._sequence_visit_count[motion_id] += 1
         # During evaluation, prioritize undersampled sequences for balanced coverage
-        if self.enable_evaluation:
+        elif self.enable_evaluation:
             i = []
             for env_idx in env_ids:
                 # Get valid motion indices for this object type

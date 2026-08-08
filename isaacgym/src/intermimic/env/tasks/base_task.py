@@ -167,6 +167,8 @@ class BaseTask():
                     sys.exit()
                 elif evt.action == "toggle_viewer_sync" and evt.value > 0:
                     self.enable_viewer_sync = not self.enable_viewer_sync
+                else:
+                    self._handle_viewer_action_event(evt)
 
             # fetch results
             if self.device != 'cpu':
@@ -178,6 +180,10 @@ class BaseTask():
                 self.gym.draw_viewer(self.viewer, self.sim, True)
             else:
                 self.gym.poll_viewer_events(self.viewer)
+
+    def _handle_viewer_action_event(self, evt):
+        """Hook for task-specific viewer keyboard events."""
+        return
 
     def get_actor_params_info(self, dr_params, env):
         """Returns a flat array of actor params, their names and ranges."""
