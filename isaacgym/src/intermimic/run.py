@@ -231,9 +231,24 @@ def main():
 
     if args.minibatch_size != -1:
         cfg_train['params']['config']['minibatch_size'] = args.minibatch_size
+
+    if args.resume_from:
+        cfg_train['params']['config']['resume_from'] = args.resume_from
         
     if args.motion_file:
         cfg['env']['motion_file'] = args.motion_file
+
+    if args.humanoid_xml:
+        cfg['env']['robotType'] = args.humanoid_xml
+
+    if args.object_asset_root:
+        cfg['env']['objectAssetRoot'] = args.object_asset_root
+
+    if args.object_urdf_dir:
+        cfg['env']['objectUrdfDir'] = args.object_urdf_dir
+
+    if args.object_mesh_root:
+        cfg['env']['objectMeshRoot'] = args.object_mesh_root
 
     if args.play_dataset:
         cfg['env']['playdataset'] = True

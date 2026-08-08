@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Iterable
 
@@ -101,3 +104,56 @@ def resolve_data_path(*relative_parts: str, must_exist: bool = True) -> Path:
     raise FileNotFoundError(
         f"Could not find data path '{relative}'. Looked in:\n" + "\n".join(str(c) for c in candidates)
     )
+
+
+def prepare_urdf_with_mesh(
+    source_urdf: Path,
+    object_name: str,
+    mesh_file: Path,
+    cache_base: Path | None = None,
+) -> tuple[Path, str]:
+    """Cache an InterAct URDF with a valid relative mesh reference.
+
+    InterAct URDFs preserve the desired physical/contact properties, but some
+    generated files reference a flattened OBJ layout while the released meshes
+    live under ``<object>/<object>.obj``.  The cached URDF changes only its mesh
+    URI and symlinks the original OBJ; the source assets are never modified.
+    """
+    source_urdf = source_urdf.expanduser().resolve()
+    mesh_file = mesh_file.expanduser().resolve()
+    if not source_urdf.is_file():
+        raise FileNotFoundError(f"Object URDF not found: {source_urdf}")
+    if not mesh_file.is_file():
+        raise FileNotFoundError(f"Object mesh not found: {mesh_file}")
+
+    cache_base = (
+        cache_base.expanduser().resolve()
+        if cache_base is not None
+        else Path(tempfile.gettempdir()) / "intermimic_object_assets"
+    )
+    cache_key = hashlib.sha256(
+        f"{source_urdf.parent}\0{mesh_file.parent.parent}".encode("utf-8")
+    ).hexdigest()[:16]
+    cache_root = cache_base / cache_key
+    cached_mesh = cache_root / "objects" / object_name / mesh_file.name
+    cached_urdf = cache_root / f"{object_name}.urdf"
+    cached_mesh.parent.mkdir(parents=True, exist_ok=True)
+
+    if cached_mesh.is_symlink() and cached_mesh.resolve() != mesh_file:
+        cached_mesh.unlink()
+    elif cached_mesh.exists() and not cached_mesh.is_symlink():
+        raise FileExistsError(
+            f"Object asset cache path is not a symlink: {cached_mesh}"
+        )
+    if not cached_mesh.exists():
+        cached_mesh.symlink_to(mesh_file)
+
+    tree = ET.parse(source_urdf)
+    mesh_nodes = tree.getroot().findall(".//mesh")
+    if not mesh_nodes:
+        raise ValueError(f"URDF has no mesh elements: {source_urdf}")
+    relative_mesh = Path("objects") / object_name / mesh_file.name
+    for mesh_node in mesh_nodes:
+        mesh_node.set("filename", relative_mesh.as_posix())
+    tree.write(cached_urdf, encoding="utf-8", xml_declaration=True)
+    return cache_root, cached_urdf.name

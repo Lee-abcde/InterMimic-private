@@ -12,7 +12,11 @@ import torch.nn.functional as F
 from .humanoid import *
 import trimesh
 
-from ...utils.path_utils import resolve_data_path
+from ...utils.path_utils import (
+    prepare_urdf_with_mesh,
+    resolve_data_path,
+    resolve_repo_path,
+)
 from .evaluation_metrics import finalize_trials, reset_trial_stats
 
 
@@ -334,14 +338,49 @@ class InterMimic(Humanoid_SMPLX):
         return   
 
     def _load_target_asset(self): # smplx
-        asset_root = resolve_data_path("assets", "objects")
+        object_asset_root = self.cfg["env"].get("objectAssetRoot")
+        object_urdf_dir = self.cfg["env"].get("objectUrdfDir", "")
+        object_mesh_root = self.cfg["env"].get("objectMeshRoot")
+
+        if object_asset_root:
+            asset_root = resolve_repo_path(object_asset_root)
+        else:
+            asset_root = resolve_data_path("assets", "objects")
+
+        if object_mesh_root:
+            mesh_root = resolve_repo_path(object_mesh_root)
+        else:
+            mesh_root = None
+
         self._target_asset = []
         points_num = []
         self.object_points = []
         for i, object_name in enumerate(self.object_name):
 
-            asset_file = object_name + ".urdf"
-            obj_file = resolve_data_path("assets", "objects", "objects", object_name, object_name + ".obj")
+            source_asset_file = os.path.join(
+                object_urdf_dir, object_name + ".urdf"
+            )
+            asset_path = asset_root / source_asset_file
+            if not asset_path.is_file():
+                raise FileNotFoundError(f"Object URDF not found: {asset_path}")
+
+            if mesh_root is not None:
+                obj_file = mesh_root / object_name / (object_name + ".obj")
+                if not obj_file.is_file():
+                    raise FileNotFoundError(f"Object mesh not found: {obj_file}")
+                load_asset_root, asset_file = prepare_urdf_with_mesh(
+                    asset_path, object_name, obj_file
+                )
+            else:
+                obj_file = resolve_data_path(
+                    "assets",
+                    "objects",
+                    "objects",
+                    object_name,
+                    object_name + ".obj",
+                )
+                load_asset_root = asset_root
+                asset_file = source_asset_file
             max_convex_hulls = 64
             density = self.object_density
         
@@ -357,7 +396,11 @@ class InterMimic(Humanoid_SMPLX):
             asset_options.vhacd_params.resolution = 300000
 
 
-            self._target_asset.append(self.gym.load_asset(self.sim, str(asset_root), asset_file, asset_options))
+            self._target_asset.append(
+                self.gym.load_asset(
+                    self.sim, str(load_asset_root), asset_file, asset_options
+                )
+            )
 
             mesh_obj = trimesh.load(str(obj_file), force='mesh')
             obj_verts = mesh_obj.vertices
