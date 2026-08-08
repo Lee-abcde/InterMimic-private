@@ -12,4 +12,5 @@ python -m intermimic.run \
     --cfg_train isaacgym/src/intermimic/data/cfg/train/rlg/omomo.yaml \
     --test \
     --play_dataset \
-    --num_envs 16
+    --num_envs 16 \
+    "$@"

@@ -75,6 +75,18 @@ class InterMimic(Humanoid_SMPLX):
         self.ref_hoi_obs_size = 7 + 51 * 6 + 52 * 13 + 13 + 52 * 3 + 52 + 1
         self.num_motions = len(self.motion_file)
         self.dataset_index = to_torch([int(data_path.split('/')[-1].split('_')[0][3:]) for data_path in self.motion_file], dtype=torch.long).to(self._init_device)
+        self.playback_motion_ids = None
+        if self.play_dataset:
+            if self.num_motions == 0:
+                raise RuntimeError(f"No motions found for dataset playback in {cfg['env']['motion_file']}")
+            # Dataset replay is deterministic: env i always shows sorted motion i.
+            # If more environments than motions are requested, assignments repeat.
+            self.playback_motion_ids = [
+                env_id % self.num_motions for env_id in range(cfg['env']['numEnvs'])
+            ]
+            print("Dataset playback assignments:")
+            for env_id, motion_id in enumerate(self.playback_motion_ids):
+                print(f"  env {env_id:3d} -> motion {motion_id:3d}: {os.path.basename(self.motion_file[motion_id])}")
 
         super().__init__(cfg=cfg,
                          sim_params=sim_params,
@@ -369,7 +381,22 @@ class InterMimic(Humanoid_SMPLX):
 
         default_pose = gymapi.Transform()
         
-        target_handle = self.gym.create_actor(env_ptr, self._target_asset[env_id % len(self.object_name)], default_pose, self.object_name[env_id % len(self.object_name)], col_group, col_filter, segmentation_id)
+        if self.play_dataset and self.playback_motion_ids is not None:
+            motion_id = self.playback_motion_ids[env_id]
+            target_object_id = int(self.object_id[motion_id].item())
+        else:
+            target_object_id = env_id % len(self.object_name)
+        target_object_name = self.object_name[target_object_id]
+
+        target_handle = self.gym.create_actor(
+            env_ptr,
+            self._target_asset[target_object_id],
+            default_pose,
+            target_object_name,
+            col_group,
+            col_filter,
+            segmentation_id,
+        )
 
         props = self.gym.get_actor_rigid_shape_properties(env_ptr, target_handle)
         for p_idx in range(len(props)):
@@ -377,7 +404,7 @@ class InterMimic(Humanoid_SMPLX):
             props[p_idx].friction = 0.6
             props[p_idx].rolling_friction = 0.01
             props[p_idx].torsion_friction = 0.01
-            if self.object_name[env_id % len(self.object_name)] == 'plasticbox' or self.object_name[env_id % len(self.object_name)] == 'trashcan':
+            if target_object_name == 'plasticbox' or target_object_name == 'trashcan':
                 props[p_idx].rest_offset = 0.015
             else:
                 props[p_idx].rest_offset = 0.002
@@ -1140,7 +1167,11 @@ class InterMimic(Humanoid_SMPLX):
 
         t = time
         if t == 0:
-            self.data_id = to_torch([torch.where(self.obj2motion[i % len(self.object_name)] == 1)[0][torch.randint(self.obj2motion[i % len(self.object_name)].sum(), ())] for i in range(self.num_envs)], device=self.device, dtype=torch.long)
+            self.data_id = to_torch(
+                self.playback_motion_ids,
+                device=self.device,
+                dtype=torch.long,
+            )
         env_ids = to_torch([i for i in range(self.num_envs)], device=self.device, dtype=torch.long)
         t = to_torch(
                 [
